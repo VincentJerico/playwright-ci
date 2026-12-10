@@ -1,0 +1,126 @@
+name: Playwright setup
+description: >
+  Node, project dependencies and Playwright browsers, with the browsers cached per Playwright
+  version. On a cache hit, Linux system packages are only installed if the browser is missing some.
+
+inputs:
+  working-directory:
+    description: Folder that holds package.json and the lockfile.
+    default: .
+  node-version:
+    description: Node version for actions/setup-node. Ignored when node-version-file is set.
+    default: '22'
+  node-version-file:
+    description: File to read the Node version from (.nvmrc, .node-version, package.json).
+    default: ''
+  browsers:
+    description: Space-separated browsers to install (chromium, firefox, webkit), or "none".
+    default: chromium
+  only-shell:
+    description: Install only Chromium's headless shell (smaller). Turn off for headed runs or channels.
+    default: 'true'
+  in-container:
+    description: Set when running in the official Playwright image (browsers and Node are already there).
+    default: 'false'
+
+outputs:
+  playwright-version:
+    description: Installed @playwright/test version.
+    value: ${{ steps.version.outputs.version }}
+  package-manager:
+    description: npm, pnpm or yarn, from the lockfile.
+    value: ${{ steps.pm.outputs.name }}
+  browser-cache-hit:
+    description: Whether the browsers came from the cache.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect package manager
+      id: pm
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ -f pnpm-lock.yaml ]; then echo "name=pnpm" >>"$GITHUB_OUTPUT"; echo "lock=pnpm-lock.yaml" >>"$GITHUB_OUTPUT"
+        elif [ -f yarn.lock ]; then echo "name=yarn" >>"$GITHUB_OUTPUT"; echo "lock=yarn.lock" >>"$GITHUB_OUTPUT"
+        elif [ -f package-lock.json ]; then echo "name=npm" >>"$GITHUB_OUTPUT"; echo "lock=package-lock.json" >>"$GITHUB_OUTPUT"
+        else echo "::error::No lockfile in ${{ inputs.working-directory }} (need package-lock.json, pnpm-lock.yaml or yarn.lock)"; exit 1
+        fi
+
+    - name: Set up pnpm
+      if: steps.pm.outputs.name == 'pnpm'
+      uses: pnpm/action-setup@v6
+      with:
+        package_json_file: ${{ inputs.working-directory }}/package.json
+
+    - name: Set up Node
+      if: inputs.in-container != 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version-file == '' && inputs.node-version || '' }}
+        node-version-file: ${{ inputs.node-version-file }}
+        cache: ${{ steps.pm.outputs.name }}
+        cache-dependency-path: ${{ inputs.working-directory }}/${{ steps.pm.outputs.lock }}
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        case "${{ steps.pm.outputs.name }}" in
+          pnpm) pnpm install --frozen-lockfile ;;
+          yarn) corepack enable && yarn install --immutable ;;
+          npm) npm ci --no-audit --no-fund ;;
+        esac
+
+    - name: Playwright version
+      id: version
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        v=$(npx --no-install playwright --version | awk '{print $2}')
+        [ -n "$v" ] || { echo "::error::@playwright/test is not installed in ${{ inputs.working-directory }}"; exit 1; }
+        echo "version=$v" >>"$GITHUB_OUTPUT"
+        echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright-ci" >>"$GITHUB_ENV"
+
+    - name: Restore browsers
+      id: cache
+      if: inputs.browsers != 'none' && inputs.in-container != 'true'
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/ms-playwright-ci
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}-${{ inputs.browsers }}-shell-${{ inputs.only-shell }}
+
+    - name: Install browsers
+      if: inputs.browsers != 'none' && inputs.in-container != 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        flags=()
+        [ "$RUNNER_OS" = Linux ] && flags+=(--with-deps)
+        [ "${{ inputs.only-shell }}" = true ] && flags+=(--only-shell)
+        npx --no-install playwright install "${flags[@]}" ${{ inputs.browsers }}
+
+    # The cache holds the browsers, not the OS packages they link against. Most of those are already on
+    # GitHub's Ubuntu images, so check the binaries first and only run apt when something is missing.
+    - name: System packages (only if missing)
+      if: inputs.browsers != 'none' && inputs.in-container != 'true' && steps.cache.outputs.cache-hit == 'true' && runner.os == 'Linux'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ "${{ inputs.browsers }}" != chromium ]; then
+          # Firefox and WebKit start through wrapper scripts that ldd can't inspect.
+          npx --no-install playwright install-deps ${{ inputs.browsers }}
+          exit 0
+        fi
+        bins=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name chrome \) -perm -u+x 2>/dev/null)
+        missing=$(echo "$bins" | xargs -r -n1 ldd 2>/dev/null | grep 'not found' | sort -u || true)
+        if [ -z "$bins" ]; then
+          echo "No Chromium binary found in the cache; installing system packages to be safe."
+          npx --no-install playwright install-deps chromium
+        elif [ -z "$missing" ]; then
+          echo "All shared libraries present; skipping apt."
+        else
+          echo "Missing libraries:"; echo "$missing"
+          npx --no-install playwright install-deps ${{ inputs.browsers }}
+        fi

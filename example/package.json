@@ -1,0 +1,14 @@
+{
+  "name": "playwright-ci-example",
+  "private": true,
+  "description": "Demo project the pipeline runs against in its own CI.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "playwright test",
+    "selftest": "playwright test --config playwright.selftest.config.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

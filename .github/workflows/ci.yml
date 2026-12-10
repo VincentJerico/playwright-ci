@@ -1,0 +1,93 @@
+name: CI
+
+# This repo tests its own pipeline: it runs playwright.yml against the example project in both modes,
+# and proves the gate can fail with planted failing and flaky tests.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint + unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm test
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
+  example:
+    name: Example (native)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      tests-per-shard: 10
+      id: example
+
+  example-container:
+    name: Example (container)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      tests-per-shard: 10
+      mode: container
+      id: example-container
+
+  selftest-failing:
+    name: Self-test (a failing test fails the gate)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      args: --config playwright.selftest.config.mjs --grep @failing
+      expect: fail
+      id: selftest-failing
+
+  selftest-flaky:
+    name: Self-test (a flaky test fails the gate)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      args: --config playwright.selftest.config.mjs --grep @flaky
+      expect: fail
+      id: selftest-flaky
+
+  selftest-flaky-allowed:
+    name: Self-test (flaky allowed when fail-on-flaky is off)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      args: --config playwright.selftest.config.mjs --grep @flaky
+      fail-on-flaky: false
+      id: selftest-flaky-allowed
+
+  result:
+    name: CI result
+    needs:
+      [lint, example, example-container, selftest-failing, selftest-flaky, selftest-flaky-allowed]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          if echo "$RESULTS" | grep -qvE '^\[|^\]|"success"'; then
+            echo "::error::A required job did not succeed."; exit 1
+          fi
