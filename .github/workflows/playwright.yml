@@ -199,7 +199,7 @@ jobs:
           PLAYWRIGHT_HTML_OPEN: never
         run: >
           npx --no-install playwright test
-          --shard=${{ matrix.shard }}/$TOTAL
+          --shard="${{ matrix.shard }}/$TOTAL"
           --reporter="$REPORTERS"
           ${{ inputs.fail-on-flaky && '--fail-on-flaky-tests' || '' }}
           ${{ inputs.args }} ${{ needs.plan.outputs.changed-flag }}
