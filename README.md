@@ -194,6 +194,19 @@ Container mode was slower than a warm native cache here, so `native` stays the d
 **Rule of thumb:** below roughly one shard's worth of tests (`tests-per-shard`, 40 by default), set
 `shards: 1`. Above it, `auto` spreads the suite across machines.
 
+## Test-planning skill
+
+[`skills/ci-test-plan`](skills/ci-test-plan/SKILL.md) is an agent skill for planning tests that end up
+running here: a risk-based breakdown (ISTQB techniques, an ISO 25010 checklist), the CI wiring, a
+self-test proving the gate can fail, and before/after numbers from real runs. It never invents
+targets. Install it for Claude Code:
+
+```bash
+npx skills add VincentJerico/playwright-ci/ci-test-plan --agent claude-code
+```
+
+Adapted from `breakdown-test` in [github/awesome-copilot](https://github.com/github/awesome-copilot) (MIT).
+
 ## Limits
 
 - Jobs run on `ubuntu-latest`; `runs-on` isn't an input yet.
