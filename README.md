@@ -74,8 +74,11 @@ Other details:
 | `secret-env`            |              | Secrets for the tests, one per line: `NAME` or `ENV_NAME=SECRET_NAME`. Needs `secrets: inherit`. |
 | `compact-output`        | `false`      | Condensed test log via RTK for AI agents; full log uploaded as an artifact. Linux only.          |
 | `rtk-version`           | `1.3.0`      | RTK release for `compact-output` (SHA-256 pinned for the default).                               |
+| `test-plan`             |              | Markdown plan (from the repo root) to trace against the tests. See below.                        |
+| `test-plan-mode`        | `report`     | `report` (summary only) or `enforce` (fail on gaps).                                             |
 
-Outputs: `tests`, `shards`, `passed`, `failed`, `flaky`, `playwright-version`.
+Outputs: `tests`, `shards`, `passed`, `failed`, `flaky`, `playwright-version`, and with `test-plan`:
+`plan-covered`, `plan-missing`, `plan-unplanned`.
 
 ## Use it
 
@@ -142,6 +145,30 @@ uploaded as `<id>-log-<attempt>-<shard>`, the HTML report is unchanged, and the 
 each failed test with the first line of its error. RTK keeps only the end of the output, which drops
 assertion details, so the summary is the place to read why a test failed.
 
+## Test-plan traceability
+
+Point `test-plan` at a Markdown plan, such as one written with the [`ci-test-plan`](skills/ci-test-plan/SKILL.md)
+skill, and the pipeline checks the plan against the tests that actually exist, on every run:
+
+```yaml
+with:
+  test-plan: docs/TEST-PLAN.md
+  test-plan-mode: enforce # or report
+  compact-output: true # agents get one line per gap; RTK condenses the test log
+```
+
+The plan is any table with a `File` column (`ID`, `Behaviour`, `Level` and `Tag` are optional):
+
+- Every **E2E row** (Level `E2E`/`Playwright`, or a file Playwright lists) needs at least one test in
+  that file, and with its `@tag` if it has one. Otherwise it is **missing**.
+- Every spec file **no row mentions** is **unplanned**: tests nobody planned.
+- Unit and other rows are listed as "not checked", never silently dropped.
+
+The job summary shows the full table. `enforce` fails the run on any missing row or unplanned file,
+after the tests have run. It's checked against the tests `args` selects, and ignores `only-changed`.
+CI proves both directions: the example's plan traces cleanly, and a planted broken plan (one missing
+file, one unused tag) fails the gate.
+
 ## Proof
 
 The full test plan, with what each job proves and what isn't covered, is in
@@ -150,17 +177,19 @@ The full test plan, with what each job proves and what isn't covered, is in
 [`ci.yml`](.github/workflows/ci.yml) runs this pipeline on every push against [`example/`](example/), a
 small app with 24 tests:
 
-| Job                              | Proves                                                                     |
-| -------------------------------- | -------------------------------------------------------------------------- |
-| Example (native)                 | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report |
-| Example (container)              | The same suite in the official Playwright image                            |
-| Self-test: a failing test        | A planted wrong assertion fails the gate                                   |
-| Self-test: a flaky test          | A test that fails once then passes fails the gate                          |
-| Self-test: flaky allowed         | The same test passes when `fail-on-flaky` is off                           |
-| Env and secrets reach the tests  | `env` and `secret-env` (mapping `GITHUB_TOKEN`) arrive in the test process |
-| Example (compact output via RTK) | The suite passes through RTK with sharding                                 |
-| Self-test: compact output        | A planted failure still fails the gate through RTK                         |
-| Lint + unit tests                | Prettier, actionlint, and unit tests for the planner and summary scripts   |
+| Job                                | Proves                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------- |
+| Example (native)                   | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report |
+| Example (container)                | The same suite in the official Playwright image                            |
+| Self-test: a failing test          | A planted wrong assertion fails the gate                                   |
+| Self-test: a flaky test            | A test that fails once then passes fails the gate                          |
+| Self-test: flaky allowed           | The same test passes when `fail-on-flaky` is off                           |
+| Env and secrets reach the tests    | `env` and `secret-env` (mapping `GITHUB_TOKEN`) arrive in the test process |
+| Example (compact output via RTK)   | The suite passes through RTK with sharding                                 |
+| Self-test: compact output          | A planted failure still fails the gate through RTK                         |
+| Test plan enforced, compact output | The example's plan traces: 2 rows covered, 0 missing, 0 unplanned          |
+| Self-test: a broken test plan      | A missing file and an unused tag fail the gate                             |
+| Lint + unit tests                  | Prettier, actionlint, and unit tests for the planner and summary scripts   |
 
 ## Measured
 

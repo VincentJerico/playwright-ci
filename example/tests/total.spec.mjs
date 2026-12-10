@@ -57,14 +57,14 @@ for (const row of errors) {
   });
 }
 
-test('Enter in a field submits the form', async ({ page }) => {
+test('Enter in a field submits the form @smoke', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Quantity').fill('2');
   await page.getByLabel('Quantity').press('Enter');
   await expect(page.getByRole('status')).toHaveText('Total: PHP 200.00');
 });
 
-test('every field has a visible label', async ({ page }) => {
+test('every field has a visible label @smoke', async ({ page }) => {
   await page.goto('/');
   for (const name of ['Quantity', 'Unit price (PHP)', 'Discount code']) {
     await expect(page.getByLabel(name)).toBeVisible();

@@ -91,6 +91,16 @@ on:
           log is uploaded as an artifact, and the HTML report and job summary are unchanged. Linux only.
         type: boolean
         default: false
+      test-plan:
+        description: >
+          Path (from the repo root) to a Markdown test plan with a "File" column. The plan job checks every
+          E2E row has tests (and its @tag, if any) and lists spec files no row covers.
+        type: string
+        default: ''
+      test-plan-mode:
+        description: report (job summary only) or enforce (fail the run on missing rows or unplanned files).
+        type: string
+        default: report
       rtk-version:
         description: RTK release for compact-output. The default's SHA-256 is pinned in scripts/install-rtk.mjs.
         type: string
@@ -109,6 +119,13 @@ on:
         value: ${{ jobs.report.outputs.flaky || jobs.test.outputs.flaky }}
       playwright-version:
         value: ${{ jobs.plan.outputs.playwright-version }}
+      plan-covered:
+        description: Test-plan rows with tests (test-plan only).
+        value: ${{ jobs.plan.outputs.plan-covered }}
+      plan-missing:
+        value: ${{ jobs.plan.outputs.plan-missing }}
+      plan-unplanned:
+        value: ${{ jobs.plan.outputs.plan-unplanned }}
 
 permissions:
   contents: read
@@ -116,7 +133,7 @@ permissions:
 jobs:
   plan:
     name: Plan
-    if: inputs.shards != '1' || inputs.mode != 'native' || inputs.only-changed
+    if: inputs.shards != '1' || inputs.mode != 'native' || inputs.only-changed || inputs.test-plan != ''
     runs-on: ubuntu-latest
     outputs:
       tests: ${{ steps.plan.outputs.tests }}
@@ -125,11 +142,15 @@ jobs:
       playwright-version: ${{ steps.setup.outputs.playwright-version }}
       container: ${{ steps.container.outputs.json }}
       changed-flag: ${{ steps.changed.outputs.flag }}
+      plan-covered: ${{ steps.trace.outputs.plan_covered }}
+      plan-missing: ${{ steps.trace.outputs.plan_missing }}
+      plan-unplanned: ${{ steps.trace.outputs.plan_unplanned }}
     steps:
       - name: Check inputs
         run: |
           case "${{ inputs.mode }}" in native|container) ;; *) echo "::error::mode must be native or container"; exit 1;; esac
           case "${{ inputs.expect }}" in pass|fail) ;; *) echo "::error::expect must be pass or fail"; exit 1;; esac
+          case "${{ inputs.test-plan-mode }}" in report|enforce) ;; *) echo "::error::test-plan-mode must be report or enforce"; exit 1;; esac
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ inputs.only-changed && github.event_name == 'pull_request' && '0' || '1' }}
@@ -169,6 +190,19 @@ jobs:
         run: |
           npx --no-install playwright test --list --reporter=json ${{ inputs.args }} ${{ steps.changed.outputs.flag }} >"$RUNNER_TEMP/list.json"
           node "$GITHUB_WORKSPACE/.playwright-ci/scripts/plan.mjs" "$RUNNER_TEMP/list.json"
+      - id: trace
+        name: Trace the test plan
+        if: inputs.test-plan != ''
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PLAN: ${{ inputs.test-plan }}
+          COMPACT: ${{ inputs.compact-output }}
+          TITLE: ${{ inputs.id }}
+        run: |
+          [ -f "$GITHUB_WORKSPACE/$PLAN" ] || { echo "::error::test-plan not found: $PLAN"; exit 1; }
+          # The whole selection, without only-changed, so the plan is checked against every test.
+          npx --no-install playwright test --list --reporter=json ${{ inputs.args }} >"$RUNNER_TEMP/list-all.json"
+          node "$GITHUB_WORKSPACE/.playwright-ci/scripts/trace.mjs" "$RUNNER_TEMP/list-all.json" "$GITHUB_WORKSPACE/$PLAN"
       - id: container
         name: Container image
         run: |
@@ -337,6 +371,9 @@ jobs:
           FAILED: ${{ needs.report.outputs.failed || needs.test.outputs.failed }}
           FLAKY: ${{ needs.report.outputs.flaky || needs.test.outputs.flaky }}
           PASSED: ${{ needs.report.outputs.passed || needs.test.outputs.passed }}
+          PLAN_MODE: ${{ inputs.test-plan != '' && inputs.test-plan-mode || '' }}
+          PLAN_MISSING: ${{ needs.plan.outputs.plan-missing }}
+          PLAN_UNPLANNED: ${{ needs.plan.outputs.plan-unplanned }}
         run: |
           echo "plan=$PLAN test=$TEST report=$REPORT shards=$SHARDS passed=${PASSED:-?} failed=${FAILED:-?} flaky=${FLAKY:-?}"
           if [ "$PLAN" != success ] && [ "$PLAN" != skipped ]; then
@@ -354,6 +391,10 @@ jobs:
           fi
           caught=no
           if [ "${FAILED:-0}" -gt 0 ]; then caught=yes; fi
+          if [ "$PLAN_MODE" = enforce ] && { [ "${PLAN_MISSING:-0}" -gt 0 ] || [ "${PLAN_UNPLANNED:-0}" -gt 0 ]; }; then
+            echo "::error::Test plan has ${PLAN_MISSING:-0} missing row(s) and ${PLAN_UNPLANNED:-0} unplanned file(s); see the Plan job summary."
+            caught=yes
+          fi
           if [ "$FAIL_ON_FLAKY" = true ] && [ "${FLAKY:-0}" -gt 0 ]; then caught=yes; fi
           if [ "$EXPECT" = fail ]; then
             if [ "$caught" = yes ]; then echo "Self-test passed: the planted problem was caught."; exit 0; fi

@@ -151,10 +151,40 @@ jobs:
       only-changed: true
       id: example-only-changed
 
+  example-traced:
+    name: Example (test plan enforced, compact output)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      shards: '1'
+      test-plan: example/TEST-PLAN.md
+      test-plan-mode: enforce
+      compact-output: true
+      id: example-traced
+
+  selftest-trace-broken:
+    name: Self-test (a broken test plan fails the gate)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      shards: '1'
+      test-plan: example/selftest/TEST-PLAN.broken.md
+      test-plan-mode: enforce
+      expect: fail
+      id: selftest-trace-broken
+
   # The result gates read these outputs, so check their values, not just that the jobs passed.
   outputs:
     name: Outputs are correct
-    needs: [example, example-single, selftest-sharded-failing, example-pnpm]
+    needs:
+      [
+        example,
+        example-single,
+        selftest-sharded-failing,
+        example-pnpm,
+        example-traced,
+        selftest-trace-broken,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -163,6 +193,8 @@ jobs:
           SINGLE: ${{ toJSON(needs.example-single.outputs) }}
           SHARDED: ${{ toJSON(needs.selftest-sharded-failing.outputs) }}
           PNPM: ${{ toJSON(needs.example-pnpm.outputs) }}
+          TRACED: ${{ toJSON(needs.example-traced.outputs) }}
+          BROKEN: ${{ toJSON(needs.selftest-trace-broken.outputs) }}
         run: |
           fail=0
           check() { # label, json, field, expected
@@ -175,6 +207,9 @@ jobs:
           check selftest-sharded "$SHARDED" tests 25; check selftest-sharded "$SHARDED" shards 3
           check selftest-sharded "$SHARDED" passed 24; check selftest-sharded "$SHARDED" failed 1
           check example-pnpm "$PNPM" passed 2; check example-pnpm "$PNPM" failed 0
+          check example-traced "$TRACED" plan-covered 2; check example-traced "$TRACED" plan-missing 0
+          check example-traced "$TRACED" plan-unplanned 0; check example-traced "$TRACED" passed 24
+          check trace-broken "$BROKEN" plan-missing 2; check trace-broken "$BROKEN" failed 0
           exit $fail
 
   result:
@@ -194,6 +229,8 @@ jobs:
         selftest-sharded-failing,
         example-pnpm,
         example-only-changed,
+        example-traced,
+        selftest-trace-broken,
         outputs,
       ]
     if: always()
