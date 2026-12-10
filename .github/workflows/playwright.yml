@@ -190,6 +190,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.matrix || '[1]') }}
+    # Containers default to sh; the steps below use bash.
+    defaults:
+      run:
+        shell: bash
     env:
       CI: 'true'
       TOTAL: ${{ needs.plan.outputs.shards || 1 }}
