@@ -52,23 +52,27 @@ Other details:
 
 ## Inputs
 
-| Input                   | Default      | Notes                                                                       |
-| ----------------------- | ------------ | --------------------------------------------------------------------------- |
-| `working-directory`     | `.`          | Folder with `package.json`, the lockfile and the Playwright config.         |
-| `node-version`          | `22`         | Ignored when `node-version-file` is set.                                    |
-| `node-version-file`     |              | `.nvmrc`, `.node-version` or `package.json`.                                |
-| `browsers`              | `chromium`   | Space-separated: `chromium firefox webkit`.                                 |
-| `only-shell`            | `true`       | Chromium headless shell only.                                               |
-| `shards`                | `auto`       | `auto` or a number. Never more shards than tests.                           |
-| `tests-per-shard`       | `40`         | Used by `auto`.                                                             |
-| `max-shards`            | `8`          | Used by `auto`.                                                             |
-| `args`                  |              | Passed to both listing and running, e.g. `--project=chromium --grep @smoke` |
-| `only-changed`          | `false`      | Pull requests only.                                                         |
-| `fail-on-flaky`         | `true`       |                                                                             |
-| `mode`                  | `native`     | `native` or `container` (Linux).                                            |
-| `id`                    | `playwright` | Artifact name prefix. Set it if one workflow calls this more than once.     |
-| `report-retention-days` | `14`         |                                                                             |
-| `expect`                | `pass`       | `fail` is for self-tests that must prove a failure is caught.               |
+| Input                   | Default      | Notes                                                                                            |
+| ----------------------- | ------------ | ------------------------------------------------------------------------------------------------ |
+| `working-directory`     | `.`          | Folder with `package.json`, the lockfile and the Playwright config.                              |
+| `node-version`          | `22`         | Ignored when `node-version-file` is set.                                                         |
+| `node-version-file`     |              | `.nvmrc`, `.node-version` or `package.json`.                                                     |
+| `browsers`              | `chromium`   | Space-separated: `chromium firefox webkit`.                                                      |
+| `only-shell`            | `true`       | Chromium headless shell only.                                                                    |
+| `shards`                | `auto`       | `auto` or a number. Never more shards than tests.                                                |
+| `tests-per-shard`       | `40`         | Used by `auto`.                                                                                  |
+| `max-shards`            | `8`          | Used by `auto`.                                                                                  |
+| `args`                  |              | Passed to both listing and running, e.g. `--project=chromium --grep @smoke`                      |
+| `only-changed`          | `false`      | Pull requests only.                                                                              |
+| `fail-on-flaky`         | `true`       |                                                                                                  |
+| `mode`                  | `native`     | `native` or `container` (Linux).                                                                 |
+| `id`                    | `playwright` | Artifact name prefix. Set it if one workflow calls this more than once.                          |
+| `report-retention-days` | `14`         |                                                                                                  |
+| `expect`                | `pass`       | `fail` is for self-tests that must prove a failure is caught.                                    |
+| `env`                   |              | Extra env vars for the tests, one `KEY=value` per line. Not for secrets.                         |
+| `secret-env`            |              | Secrets for the tests, one per line: `NAME` or `ENV_NAME=SECRET_NAME`. Needs `secrets: inherit`. |
+| `compact-output`        | `false`      | Condensed test log via RTK for AI agents; full log uploaded as an artifact. Linux only.          |
+| `rtk-version`           | `1.3.0`      | RTK release for `compact-output` (SHA-256 pinned for the default).                               |
 
 Outputs: `tests`, `shards`, `passed`, `failed`, `flaky`, `playwright-version`.
 
@@ -108,19 +112,51 @@ jobs:
 Your Playwright config needs nothing special: the pipeline adds `--shard`, the blob reporter and
 `--fail-on-flaky-tests` on the command line. Keep `webServer` in the config if the tests start an app.
 
+## Secrets and environment
+
+```yaml
+jobs:
+  e2e:
+    uses: VincentJerico/playwright-ci/.github/workflows/playwright.yml@v1
+    secrets: inherit
+    with:
+      env: |
+        BASE_URL=https://staging.example.test
+      secret-env: |
+        E2E_PASSWORD
+        API_TOKEN=STAGING_API_TOKEN
+```
+
+Only the secrets listed in `secret-env` are exported, and they are masked in logs. A missing one fails
+early with the reason. GitHub never passes secrets to pull requests from forks, so those runs fail at
+that step instead of running tests against nothing. `PATH`, `GITHUB_*`, `RUNNER_*` and `ACTIONS_*` can't
+be overwritten.
+
+## Compact output for AI agents
+
+`compact-output: true` runs the tests through [RTK](https://github.com/rtk-ai/rtk) (Rust Token Killer),
+so the step log an agent reads is a few lines instead of the full list reporter output. The installer
+checks the release's SHA-256 against a value pinned in this repo. Nothing is lost: the full log is
+uploaded as `<id>-log-<attempt>-<shard>`, the HTML report is unchanged, and the job summary now lists
+each failed test with the first line of its error. RTK keeps only the end of the output, which drops
+assertion details, so the summary is the place to read why a test failed.
+
 ## Proof
 
 [`ci.yml`](.github/workflows/ci.yml) runs this pipeline on every push against [`example/`](example/), a
 small app with 24 tests:
 
-| Job                       | Proves                                                                     |
-| ------------------------- | -------------------------------------------------------------------------- |
-| Example (native)          | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report |
-| Example (container)       | The same suite in the official Playwright image                            |
-| Self-test: a failing test | A planted wrong assertion fails the gate                                   |
-| Self-test: a flaky test   | A test that fails once then passes fails the gate                          |
-| Self-test: flaky allowed  | The same test passes when `fail-on-flaky` is off                           |
-| Lint + unit tests         | Prettier, actionlint, and unit tests for the planner and summary scripts   |
+| Job                              | Proves                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| Example (native)                 | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report |
+| Example (container)              | The same suite in the official Playwright image                            |
+| Self-test: a failing test        | A planted wrong assertion fails the gate                                   |
+| Self-test: a flaky test          | A test that fails once then passes fails the gate                          |
+| Self-test: flaky allowed         | The same test passes when `fail-on-flaky` is off                           |
+| Env and secrets reach the tests  | `env` and `secret-env` (mapping `GITHUB_TOKEN`) arrive in the test process |
+| Example (compact output via RTK) | The suite passes through RTK with sharding                                 |
+| Self-test: compact output        | A planted failure still fails the gate through RTK                         |
+| Lint + unit tests                | Prettier, actionlint, and unit tests for the planner and summary scripts   |
 
 ## Measured
 

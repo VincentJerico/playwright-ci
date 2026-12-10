@@ -75,6 +75,26 @@ on:
         description: pass, or fail for self-tests that must prove a failure is caught.
         type: string
         default: pass
+      env:
+        description: Extra environment variables for the tests, one KEY=value per line. Not for secrets.
+        type: string
+        default: ''
+      secret-env:
+        description: >
+          Secrets to expose to the tests, one per line: NAME, or ENV_NAME=SECRET_NAME to rename.
+          The calling job needs `secrets: inherit`. Only the listed secrets are exported.
+        type: string
+        default: ''
+      compact-output:
+        description: >
+          Print a condensed test log through RTK (Rust Token Killer) for AI agents reading CI. The full
+          log is uploaded as an artifact, and the HTML report and job summary are unchanged. Linux only.
+        type: boolean
+        default: false
+      rtk-version:
+        description: RTK release for compact-output. The default's SHA-256 is pinned in scripts/install-rtk.mjs.
+        type: string
+        default: 1.3.0
     outputs:
       tests:
         description: Tests selected by plan.
@@ -133,6 +153,13 @@ jobs:
         run: |
           [[ "$BASE_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::Unexpected base branch name"; exit 1; }
           echo "flag=--only-changed=origin/$BASE_REF" >>"$GITHUB_OUTPUT"
+      - name: Test environment
+        if: inputs.env != '' || inputs.secret-env != ''
+        env:
+          ENV_LINES: ${{ inputs.env }}
+          SECRET_LINES: ${{ inputs.secret-env }}
+          SECRETS_JSON: ${{ inputs.secret-env != '' && toJSON(secrets) || '{}' }}
+        run: node "$GITHUB_WORKSPACE/.playwright-ci/scripts/export-env.mjs"
       - id: plan
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -188,6 +215,18 @@ jobs:
           browsers: ${{ inputs.browsers }}
           only-shell: ${{ inputs.only-shell }}
           in-container: ${{ inputs.mode == 'container' }}
+      - name: Test environment
+        if: inputs.env != '' || inputs.secret-env != ''
+        env:
+          ENV_LINES: ${{ inputs.env }}
+          SECRET_LINES: ${{ inputs.secret-env }}
+          SECRETS_JSON: ${{ inputs.secret-env != '' && toJSON(secrets) || '{}' }}
+        run: node "$GITHUB_WORKSPACE/.playwright-ci/scripts/export-env.mjs"
+      - name: Install RTK
+        if: inputs.compact-output
+        env:
+          RTK_VERSION: ${{ inputs.rtk-version }}
+        run: node "$GITHUB_WORKSPACE/.playwright-ci/scripts/install-rtk.mjs"
       - name: Run tests
         working-directory: ${{ inputs.working-directory }}
         # A self-test expects this step to fail; the result job checks that it did.
@@ -197,12 +236,25 @@ jobs:
           REPORTERS: ${{ (needs.plan.outputs.shards || '1') == '1' && 'list,html,github,json' || 'list,blob' }}
           PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/results.json
           PLAYWRIGHT_HTML_OPEN: never
-        run: >
-          npx --no-install playwright test
-          --shard="${{ matrix.shard }}/$TOTAL"
-          --reporter="$REPORTERS"
-          ${{ inputs.fail-on-flaky && '--fail-on-flaky-tests' || '' }}
-          ${{ inputs.args }} ${{ needs.plan.outputs.changed-flag }}
+          COMPACT: ${{ inputs.compact-output }}
+        run: |
+          # inputs.args is split into words on purpose (several flags in one string).
+          cmd=(npx --no-install playwright test --shard="${{ matrix.shard }}/$TOTAL" --reporter="$REPORTERS"
+            ${{ inputs.fail-on-flaky && '--fail-on-flaky-tests' || '' }}
+            ${{ inputs.args }} ${{ needs.plan.outputs.changed-flag }})
+          if [ "$COMPACT" = true ]; then
+            # RTK keeps the exit code; the full log goes to an artifact for people.
+            printf -v line '%q ' "${cmd[@]}"
+            rtk test --shell bash "set -o pipefail; $line 2>&1 | tee \"$RUNNER_TEMP/playwright.log\""
+          else
+            "${cmd[@]}"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && inputs.compact-output }}
+        with:
+          name: ${{ inputs.id }}-log-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/playwright.log
+          retention-days: ${{ inputs.report-retention-days }}
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && env.TOTAL != '1' }}
         with:
