@@ -10,6 +10,9 @@ name: Playwright
 # test    one job per shard, cached browsers, blob report per shard
 # report  merges the shards into one HTML report, annotations and a job summary
 # result  one stable pass/fail for branch protection, whatever the shard count
+#
+# Fast path: with shards: 1 (native, no only-changed) there is nothing to plan or merge, so plan is
+# skipped and the single test job writes the report and summary itself.
 
 on:
   workflow_call:
@@ -79,11 +82,11 @@ on:
       shards:
         value: ${{ jobs.plan.outputs.shards }}
       passed:
-        value: ${{ jobs.report.outputs.passed }}
+        value: ${{ jobs.report.outputs.passed || jobs.test.outputs.passed }}
       failed:
-        value: ${{ jobs.report.outputs.failed }}
+        value: ${{ jobs.report.outputs.failed || jobs.test.outputs.failed }}
       flaky:
-        value: ${{ jobs.report.outputs.flaky }}
+        value: ${{ jobs.report.outputs.flaky || jobs.test.outputs.flaky }}
       playwright-version:
         value: ${{ jobs.plan.outputs.playwright-version }}
 
@@ -93,6 +96,7 @@ permissions:
 jobs:
   plan:
     name: Plan
+    if: inputs.shards != '1' || inputs.mode != 'native' || inputs.only-changed
     runs-on: ubuntu-latest
     outputs:
       tests: ${{ steps.plan.outputs.tests }}
@@ -148,17 +152,24 @@ jobs:
           fi
 
   test:
-    name: Shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }}
+    name: Shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards || 1 }}
     needs: plan
-    if: needs.plan.outputs.shards != '0'
+    if: >-
+      !cancelled() && (needs.plan.result == 'skipped' ||
+      (needs.plan.result == 'success' && needs.plan.outputs.shards != '0'))
     runs-on: ubuntu-latest
-    container: ${{ fromJSON(needs.plan.outputs.container) }}
+    container: ${{ fromJSON(needs.plan.outputs.container || 'null') }}
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        shard: ${{ fromJSON(needs.plan.outputs.matrix || '[1]') }}
     env:
       CI: 'true'
+      TOTAL: ${{ needs.plan.outputs.shards || 1 }}
+    outputs:
+      passed: ${{ steps.summary.outputs.passed }}
+      failed: ${{ steps.summary.outputs.failed }}
+      flaky: ${{ steps.summary.outputs.flaky }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,23 +192,39 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
         # A self-test expects this step to fail; the result job checks that it did.
         continue-on-error: ${{ inputs.expect == 'fail' }}
+        env:
+          # One shard: report here (HTML, annotations, JSON for the summary). Several: blob, merged later.
+          REPORTERS: ${{ (needs.plan.outputs.shards || '1') == '1' && 'list,html,github,json' || 'list,blob' }}
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/results.json
+          PLAYWRIGHT_HTML_OPEN: never
         run: >
           npx --no-install playwright test
-          --shard=${{ matrix.shard }}/${{ needs.plan.outputs.shards }}
-          --reporter=list,blob
+          --shard="${{ matrix.shard }}/$TOTAL"
+          --reporter="$REPORTERS"
           ${{ inputs.fail-on-flaky && '--fail-on-flaky-tests' || '' }}
           ${{ inputs.args }} ${{ needs.plan.outputs.changed-flag }}
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.TOTAL != '1' }}
         with:
           name: ${{ inputs.id }}-blob-${{ github.run_attempt }}-${{ matrix.shard }}
           path: ${{ inputs.working-directory }}/blob-report
           retention-days: 1
+      - id: summary
+        if: ${{ !cancelled() && env.TOTAL == '1' }}
+        env:
+          TITLE: ${{ inputs.id }}
+        run: node .playwright-ci/scripts/summary.mjs "$RUNNER_TEMP/results.json"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && env.TOTAL == '1' }}
+        with:
+          name: ${{ inputs.id }}-report-${{ github.run_attempt }}
+          path: ${{ inputs.working-directory }}/playwright-report
+          retention-days: ${{ inputs.report-retention-days }}
 
   report:
     name: Report
     needs: [plan, test]
-    if: ${{ !cancelled() && needs.plan.outputs.shards != '0' }}
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.shards || '1') > 1 }}
     runs-on: ubuntu-latest
     outputs:
       passed: ${{ steps.summary.outputs.passed }}
@@ -250,21 +277,24 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           TEST: ${{ needs.test.result }}
           REPORT: ${{ needs.report.result }}
-          SHARDS: ${{ needs.plan.outputs.shards }}
-          FAILED: ${{ needs.report.outputs.failed }}
-          FLAKY: ${{ needs.report.outputs.flaky }}
-          PASSED: ${{ needs.report.outputs.passed }}
+          SHARDS: ${{ needs.plan.outputs.shards || (needs.plan.result == 'skipped' && '1' || '') }}
+          FAILED: ${{ needs.report.outputs.failed || needs.test.outputs.failed }}
+          FLAKY: ${{ needs.report.outputs.flaky || needs.test.outputs.flaky }}
+          PASSED: ${{ needs.report.outputs.passed || needs.test.outputs.passed }}
         run: |
           echo "plan=$PLAN test=$TEST report=$REPORT shards=$SHARDS passed=${PASSED:-?} failed=${FAILED:-?} flaky=${FLAKY:-?}"
-          if [ "$PLAN" != success ]; then
+          if [ "$PLAN" != success ] && [ "$PLAN" != skipped ]; then
             echo "::error::Planning failed (bad config, args or Playwright install)."; exit 1
           fi
           if [ "$SHARDS" = 0 ]; then
             if [ "$EXPECT" = pass ]; then echo "No tests selected; nothing to run."; exit 0; fi
             echo "::error::Self-test selected no tests, so it proved nothing."; exit 1
           fi
-          if [ "$REPORT" != success ]; then
+          if [ "$SHARDS" != 1 ] && [ "$REPORT" != success ]; then
             echo "::error::The report job did not finish, so the result is unknown."; exit 1
+          fi
+          if [ -z "$FAILED" ]; then
+            echo "::error::No test results were reported (test job: $TEST)."; exit 1
           fi
           caught=no
           if [ "${FAILED:-0}" -gt 0 ]; then caught=yes; fi

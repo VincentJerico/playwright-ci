@@ -44,6 +44,14 @@ jobs:
       tests-per-shard: 10
       id: example
 
+  example-single:
+    name: Example (single shard, fast path)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      shards: '1'
+      id: example-single
+
   example-container:
     name: Example (container)
     uses: ./.github/workflows/playwright.yml
@@ -59,6 +67,7 @@ jobs:
     with:
       working-directory: example
       args: --config playwright.selftest.config.mjs --grep @failing
+      shards: '1'
       expect: fail
       id: selftest-failing
 
@@ -83,7 +92,15 @@ jobs:
   result:
     name: CI result
     needs:
-      [lint, example, example-container, selftest-failing, selftest-flaky, selftest-flaky-allowed]
+      [
+        lint,
+        example,
+        example-single,
+        example-container,
+        selftest-failing,
+        selftest-flaky,
+        selftest-flaky-allowed,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
