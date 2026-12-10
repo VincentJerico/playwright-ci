@@ -162,7 +162,7 @@ self-test proving the gate can fail, and before/after numbers from real runs. It
 targets. Install it for Claude Code:
 
 ```bash
-npx skills add VincentJerico/playwright-ci/ci-test-plan --agent claude-code
+npx skills add VincentJerico/playwright-ci --skill ci-test-plan --agent claude-code
 ```
 
 Adapted from `breakdown-test` in [github/awesome-copilot](https://github.com/github/awesome-copilot) (MIT).
