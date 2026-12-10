@@ -89,6 +89,41 @@ jobs:
       fail-on-flaky: false
       id: selftest-flaky-allowed
 
+  env-and-secrets:
+    name: Env and secrets reach the tests
+    uses: ./.github/workflows/playwright.yml
+    secrets: inherit
+    with:
+      working-directory: example
+      args: --config playwright.selftest.config.mjs --grep @env
+      shards: '1'
+      env: |
+        EXAMPLE_GREETING=hello world=1
+      # GITHUB_TOKEN is always available, so this needs no repo secret.
+      secret-env: |
+        EXAMPLE_TOKEN=GITHUB_TOKEN
+      id: env-and-secrets
+
+  example-compact:
+    name: Example (compact output via RTK)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      tests-per-shard: 10
+      compact-output: true
+      id: example-compact
+
+  selftest-compact:
+    name: Self-test (compact output still fails the gate)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      args: --config playwright.selftest.config.mjs --grep @failing
+      shards: '1'
+      compact-output: true
+      expect: fail
+      id: selftest-compact
+
   result:
     name: CI result
     needs:
@@ -100,6 +135,9 @@ jobs:
         selftest-failing,
         selftest-flaky,
         selftest-flaky-allowed,
+        env-and-secrets,
+        example-compact,
+        selftest-compact,
       ]
     if: always()
     runs-on: ubuntu-latest

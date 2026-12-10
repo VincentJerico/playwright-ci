@@ -4,6 +4,18 @@
 // $GITHUB_STEP_SUMMARY.
 import { appendFileSync, readFileSync } from 'node:fs';
 
+// First line of the first error in a test's attempts, without terminal colours, at most 200 chars.
+export function firstError(results = []) {
+  const msg = results.flatMap((r) => r.errors ?? (r.error ? [r.error] : []))[0]?.message;
+  if (!msg) return '';
+  const line =
+    msg
+      .replace(/\u001b\[[0-9;]*m/g, '')
+      .split('\n')
+      .find((l) => l.trim()) ?? '';
+  return line.trim().length > 200 ? `${line.trim().slice(0, 197)}...` : line.trim();
+}
+
 export function collect(report) {
   const tests = [];
   const walk = (suite) => {
@@ -17,6 +29,7 @@ export function collect(report) {
           status: t.status,
           duration: (t.results ?? []).reduce((ms, r) => ms + (r.duration ?? 0), 0),
           attempts: (t.results ?? []).length,
+          error: t.status === 'unexpected' ? firstError(t.results) : '',
         });
       }
     }
@@ -46,7 +59,12 @@ export function markdown(r, { title = 'Playwright' } = {}) {
   ];
   const failed = r.tests.filter((t) => t.status === 'unexpected');
   const flaky = r.tests.filter((t) => t.status === 'flaky');
-  if (failed.length) lines.push('', '**Failed**', '', ...failed.map((t) => `- ${where(t)}`));
+  if (failed.length) {
+    lines.push('', '**Failed**', '');
+    lines.push(
+      ...failed.map((t) => `- ${where(t)}${t.error ? `: ${t.error.replace(/[|`]/g, '')}` : ''}`),
+    );
+  }
   if (flaky.length) {
     lines.push('', '**Flaky** (failed, then passed on retry)', '');
     lines.push(...flaky.map((t) => `- ${where(t)}, ${t.attempts} attempts`));
