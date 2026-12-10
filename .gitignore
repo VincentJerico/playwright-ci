@@ -1,6 +1,6 @@
-node_modules/
-example/node_modules/
-playwright-report/
-blob-report/
-test-results/
 .playwright-ci/
+blob-report/
+example/node_modules/
+node_modules/
+playwright-report/
+test-results/

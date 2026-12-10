@@ -124,6 +124,59 @@ jobs:
       expect: fail
       id: selftest-compact
 
+  selftest-sharded-failing:
+    name: Self-test (a failure in one of several shards fails the gate)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      args: --config playwright.selftest-sharded.config.mjs
+      shards: '3'
+      expect: fail
+      id: selftest-sharded-failing
+
+  example-pnpm:
+    name: Example (pnpm, node-version-file)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example-pnpm
+      node-version-file: example/.nvmrc
+      shards: '1'
+      id: example-pnpm
+
+  example-only-changed:
+    name: Example (only-changed)
+    uses: ./.github/workflows/playwright.yml
+    with:
+      working-directory: example
+      only-changed: true
+      id: example-only-changed
+
+  # The result gates read these outputs, so check their values, not just that the jobs passed.
+  outputs:
+    name: Outputs are correct
+    needs: [example, example-single, selftest-sharded-failing, example-pnpm]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          EX: ${{ toJSON(needs.example.outputs) }}
+          SINGLE: ${{ toJSON(needs.example-single.outputs) }}
+          SHARDED: ${{ toJSON(needs.selftest-sharded-failing.outputs) }}
+          PNPM: ${{ toJSON(needs.example-pnpm.outputs) }}
+        run: |
+          fail=0
+          check() { # label, json, field, expected
+            got=$(jq -r ".\"$3\" // empty" <<<"$2")
+            if [ "$got" = "$4" ]; then echo "ok   $1.$3 = $got"; else echo "::error::$1.$3 is '$got', expected '$4'"; fail=1; fi
+          }
+          check example "$EX" tests 24;  check example "$EX" shards 3
+          check example "$EX" passed 24; check example "$EX" failed 0; check example "$EX" flaky 0
+          check example-single "$SINGLE" passed 24; check example-single "$SINGLE" failed 0
+          check selftest-sharded "$SHARDED" tests 25; check selftest-sharded "$SHARDED" shards 3
+          check selftest-sharded "$SHARDED" passed 24; check selftest-sharded "$SHARDED" failed 1
+          check example-pnpm "$PNPM" passed 2; check example-pnpm "$PNPM" failed 0
+          exit $fail
+
   result:
     name: CI result
     needs:
@@ -138,6 +191,10 @@ jobs:
         env-and-secrets,
         example-compact,
         selftest-compact,
+        selftest-sharded-failing,
+        example-pnpm,
+        example-only-changed,
+        outputs,
       ]
     if: always()
     runs-on: ubuntu-latest
