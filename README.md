@@ -1,0 +1,135 @@
+# playwright-ci
+
+[![CI](https://github.com/VincentJerico/playwright-ci/actions/workflows/ci.yml/badge.svg)](https://github.com/VincentJerico/playwright-ci/actions/workflows/ci.yml)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+
+A reusable GitHub Actions pipeline for Playwright, built for Chromium first. One `uses:` line gives a
+repo cached browsers, automatic sharding, one merged HTML report, a job summary, and a single
+pass/fail check for branch protection. Its own CI proves the gate fails when it should.
+
+```yaml
+jobs:
+  e2e:
+    uses: VincentJerico/playwright-ci/.github/workflows/playwright.yml@v1
+```
+
+## Why
+
+Most Playwright repos copy the same steps into every workflow: set up Node, install dependencies,
+`npx playwright install --with-deps chromium`, run, upload the report. That last install downloads
+the browser and its system packages on every run, and each copy drifts on its own. This repo keeps
+those steps in one place and makes them faster.
+
+## What it does
+
+```
+plan ──► test (shard 1) ─┐
+     ──► test (shard 2) ─┼─► report ──► result
+     ──► test (shard n) ─┘
+```
+
+| Job        | What happens                                                                                                                                                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **plan**   | Installs dependencies (no browsers), lists the tests with `playwright test --list`, and picks the shard count. `shards: auto` sizes it from the number of tests (`tests-per-shard`, capped by `max-shards`), so a suite gets more machines as it grows. |
+| **test**   | One job per shard. Browsers come from a cache keyed by the exact Playwright version. On a cache hit it checks the Chromium binary's shared libraries and only runs `apt` if one is missing. Each shard uploads a blob report.                           |
+| **report** | Merges the shards into one HTML report (uploaded as an artifact), adds failure annotations to the PR, and writes a job summary: passed / failed / flaky / skipped, every failed and flaky test, and the five slowest tests.                             |
+| **result** | One job that is green only if the tests passed. Point branch protection at it: its name doesn't change when the shard count does.                                                                                                                       |
+
+Other details:
+
+- **Chromium headless shell.** `only-shell: true` (the default) installs Chromium's smaller headless
+  shell instead of the full browser. Turn it off for headed runs or `channel: 'chrome'`.
+- **Flaky tests fail the gate** (`fail-on-flaky: true`): a test that only passes on retry is reported
+  and fails the run, instead of hiding behind retries.
+- **npm, pnpm or yarn**, detected from the lockfile. Monorepos: point `working-directory` at the package.
+- **Two runner modes.** `native` (default) runs on the GitHub runner with the browser cache.
+  `container` runs each shard in the official `mcr.microsoft.com/playwright` image matching your
+  installed Playwright version, so browsers and system packages are already there.
+- **`only-changed`** (off by default): on a pull request, runs only test files that changed against the
+  base branch, plus test files that import a changed file.
+- **Version-pinned helpers.** The workflow checks out its own helper actions and scripts at the exact
+  commit you call it at (`job.workflow_sha`), so `@v1` never mixes versions.
+
+## Inputs
+
+| Input                   | Default      | Notes                                                                       |
+| ----------------------- | ------------ | --------------------------------------------------------------------------- |
+| `working-directory`     | `.`          | Folder with `package.json`, the lockfile and the Playwright config.         |
+| `node-version`          | `22`         | Ignored when `node-version-file` is set.                                    |
+| `node-version-file`     |              | `.nvmrc`, `.node-version` or `package.json`.                                |
+| `browsers`              | `chromium`   | Space-separated: `chromium firefox webkit`.                                 |
+| `only-shell`            | `true`       | Chromium headless shell only.                                               |
+| `shards`                | `auto`       | `auto` or a number. Never more shards than tests.                           |
+| `tests-per-shard`       | `40`         | Used by `auto`.                                                             |
+| `max-shards`            | `8`          | Used by `auto`.                                                             |
+| `args`                  |              | Passed to both listing and running, e.g. `--project=chromium --grep @smoke` |
+| `only-changed`          | `false`      | Pull requests only.                                                         |
+| `fail-on-flaky`         | `true`       |                                                                             |
+| `mode`                  | `native`     | `native` or `container` (Linux).                                            |
+| `id`                    | `playwright` | Artifact name prefix. Set it if one workflow calls this more than once.     |
+| `report-retention-days` | `14`         |                                                                             |
+| `expect`                | `pass`       | `fail` is for self-tests that must prove a failure is caught.               |
+
+Outputs: `tests`, `shards`, `passed`, `failed`, `flaky`, `playwright-version`.
+
+## Use it
+
+```yaml
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    uses: VincentJerico/playwright-ci/.github/workflows/playwright.yml@v1
+    with:
+      shards: auto
+
+  # Optional: keep an existing required-check name without editing branch protection.
+  e2e-gate:
+    name: E2E tests (Playwright)
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e.result }}" = success
+```
+
+Your Playwright config needs nothing special: the pipeline adds `--shard`, the blob reporter and
+`--fail-on-flaky-tests` on the command line. Keep `webServer` in the config if the tests start an app.
+
+## Proof
+
+[`ci.yml`](.github/workflows/ci.yml) runs this pipeline on every push against [`example/`](example/), a
+small app with 24 tests:
+
+| Job                       | Proves                                                                     |
+| ------------------------- | -------------------------------------------------------------------------- |
+| Example (native)          | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report |
+| Example (container)       | The same suite in the official Playwright image                            |
+| Self-test: a failing test | A planted wrong assertion fails the gate                                   |
+| Self-test: a flaky test   | A test that fails once then passes fails the gate                          |
+| Self-test: flaky allowed  | The same test passes when `fail-on-flaky` is off                           |
+| Lint + unit tests         | Prettier, actionlint, and unit tests for the planner and summary scripts   |
+
+## Limits
+
+- `container` mode is Linux only, and runs as user 1001 as the Playwright image recommends.
+- The headless shell can't run headed tests or branded channels; set `only-shell: false` for those.
+- `job.workflow_sha` isn't available on GitHub Enterprise Server, so this workflow is for github.com.
+- `only-changed` follows imports between files. It can't know about tests affected by changes outside
+  the import graph (for example a server the tests start), so keep a full run on `main`.
+
+## License
+
+MIT

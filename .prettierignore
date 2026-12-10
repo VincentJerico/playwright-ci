@@ -1,0 +1,5 @@
+example/playwright-report/
+example/test-results/
+example/blob-report/
+package-lock.json
+example/package-lock.json
