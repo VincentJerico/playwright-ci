@@ -122,6 +122,38 @@ small app with 24 tests:
 | Self-test: flaky allowed  | The same test passes when `fail-on-flaky` is off                           |
 | Lint + unit tests         | Prettier, actionlint, and unit tests for the planner and summary scripts   |
 
+## Measured
+
+Every number below is from a real GitHub Actions run on `ubuntu-latest`. Runs are linked in the PRs
+they came from.
+
+**TaskFlow, a 5-test Express app** ([taskflow-under-test#28](https://github.com/VincentJerico/taskflow-under-test/pull/28)).
+E2E wall time, from the first E2E job starting to the required check finishing:
+
+| Setup                                        |         E2E wall time |    Test job |
+| -------------------------------------------- | --------------------: | ----------: |
+| Before: own job, browser installed every run |      37–86 s (6 runs) |     37–86 s |
+| v1.0.0: plan + shard + report                | 93 s cold / 76 s warm | 40 s / 22 s |
+| **v1.1.0: single-shard fast path**           |       **33 s / 37 s** | 20 s / 20 s |
+
+In the "before" runs, `playwright install --with-deps chromium` alone took 20–66 s and the tests 4–5 s.
+v1.0.0 made this small suite slower, because its plan and report jobs ran in series around the test
+job. That's why v1.1.0 has the fast path: with `shards: 1`, it is one cached job.
+
+**This repo's example, 24 tests in 3 shards** (CI runs on PR #1):
+
+| Shard job          |                        Setup step | Whole job |
+| ------------------ | --------------------------------: | --------: |
+| Native, cold cache |                           15–25 s |   24–38 s |
+| Native, warm cache |                             5–8 s |   14–20 s |
+| Container          | 1–3 s + 20–28 s pulling the image |   35–41 s |
+
+On a warm cache the setup step skipped apt entirely: the Chromium binary had every shared library.
+Container mode was slower than a warm native cache here, so `native` stays the default.
+
+**Rule of thumb:** below roughly one shard's worth of tests (`tests-per-shard`, 40 by default), set
+`shards: 1`. Above it, `auto` spreads the suite across machines.
+
 ## Limits
 
 - `container` mode is Linux only, and runs as user 1001 as the Playwright image recommends.
