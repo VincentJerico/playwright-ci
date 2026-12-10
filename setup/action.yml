@@ -81,7 +81,10 @@ runs:
         v=$(npx --no-install playwright --version | awk '{print $2}')
         [ -n "$v" ] || { echo "::error::@playwright/test is not installed in ${{ inputs.working-directory }}"; exit 1; }
         echo "version=$v" >>"$GITHUB_OUTPUT"
-        echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright-ci" >>"$GITHUB_ENV"
+        # The Playwright image sets its own PLAYWRIGHT_BROWSERS_PATH (/ms-playwright); keep it there.
+        if [ "${{ inputs.in-container }}" != true ]; then
+          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright-ci" >>"$GITHUB_ENV"
+        fi
 
     - name: Restore browsers
       id: cache
