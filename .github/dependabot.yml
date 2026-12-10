@@ -1,0 +1,38 @@
+version: 2
+updates:
+  # The actions the pipeline itself uses (checkout, setup-node, cache, artifacts, pnpm).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+
+  # Composite action in setup/.
+  - package-ecosystem: github-actions
+    directory: /setup
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+
+  # Tooling (Prettier).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dev-dependencies:
+        update-types: [minor, patch]
+
+  # The example project's Playwright. A bump here also tests the new version's browser download
+  # and container image in this repo's CI before anyone else adopts it.
+  - package-ecosystem: npm
+    directory: /example
+    schedule:
+      interval: weekly
+    groups:
+      example:
+        update-types: [minor, patch]

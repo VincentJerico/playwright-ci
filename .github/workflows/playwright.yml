@@ -1,0 +1,277 @@
+name: Playwright
+
+# Reusable Playwright workflow. Call it from a job:
+#
+#   jobs:
+#     e2e:
+#       uses: VincentJerico/playwright-ci/.github/workflows/playwright.yml@v1
+#
+# plan    counts the tests and decides the shard count ("auto" sizes it from the test count)
+# test    one job per shard, cached browsers, blob report per shard
+# report  merges the shards into one HTML report, annotations and a job summary
+# result  one stable pass/fail for branch protection, whatever the shard count
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder with package.json, the lockfile and the Playwright config.
+        type: string
+        default: .
+      node-version:
+        type: string
+        default: '22'
+      node-version-file:
+        description: Read the Node version from this file instead (.nvmrc, .node-version, package.json).
+        type: string
+        default: ''
+      browsers:
+        description: Space-separated browsers to install. Use args to pick projects.
+        type: string
+        default: chromium
+      only-shell:
+        description: Install only Chromium's headless shell. Turn off for headed tests or browser channels.
+        type: boolean
+        default: true
+      shards:
+        description: '"auto" (from the test count) or a fixed number.'
+        type: string
+        default: auto
+      tests-per-shard:
+        description: Target tests per shard when shards is auto.
+        type: number
+        default: 40
+      max-shards:
+        description: Upper limit when shards is auto.
+        type: number
+        default: 8
+      args:
+        description: Extra arguments for both listing and running, e.g. "--project=chromium --grep @smoke".
+        type: string
+        default: ''
+      only-changed:
+        description: On pull requests, run only test files changed against the base branch (and files importing changed files).
+        type: boolean
+        default: false
+      fail-on-flaky:
+        description: Fail when a test only passes on retry.
+        type: boolean
+        default: true
+      mode:
+        description: native (runner + browser cache) or container (official Playwright image, Linux only).
+        type: string
+        default: native
+      id:
+        description: Prefix for artifact names. Set it when one workflow calls this more than once.
+        type: string
+        default: playwright
+      report-retention-days:
+        type: number
+        default: 14
+      expect:
+        description: pass, or fail for self-tests that must prove a failure is caught.
+        type: string
+        default: pass
+    outputs:
+      tests:
+        description: Tests selected by plan.
+        value: ${{ jobs.plan.outputs.tests }}
+      shards:
+        value: ${{ jobs.plan.outputs.shards }}
+      passed:
+        value: ${{ jobs.report.outputs.passed }}
+      failed:
+        value: ${{ jobs.report.outputs.failed }}
+      flaky:
+        value: ${{ jobs.report.outputs.flaky }}
+      playwright-version:
+        value: ${{ jobs.plan.outputs.playwright-version }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.plan.outputs.tests }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      playwright-version: ${{ steps.setup.outputs.playwright-version }}
+      container: ${{ steps.container.outputs.json }}
+      changed-flag: ${{ steps.changed.outputs.flag }}
+    steps:
+      - name: Check inputs
+        run: |
+          case "${{ inputs.mode }}" in native|container) ;; *) echo "::error::mode must be native or container"; exit 1;; esac
+          case "${{ inputs.expect }}" in pass|fail) ;; *) echo "::error::expect must be pass or fail"; exit 1;; esac
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ inputs.only-changed && github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Check out playwright-ci at the called version
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .playwright-ci
+      - id: setup
+        uses: ./.playwright-ci/setup
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          browsers: none
+      - id: changed
+        if: inputs.only-changed && github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          [[ "$BASE_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::Unexpected base branch name"; exit 1; }
+          echo "flag=--only-changed=origin/$BASE_REF" >>"$GITHUB_OUTPUT"
+      - id: plan
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          SHARDS: ${{ inputs.shards }}
+          TESTS_PER_SHARD: ${{ inputs.tests-per-shard }}
+          MAX_SHARDS: ${{ inputs.max-shards }}
+        run: |
+          npx --no-install playwright test --list --reporter=json ${{ inputs.args }} ${{ steps.changed.outputs.flag }} >"$RUNNER_TEMP/list.json"
+          node "$GITHUB_WORKSPACE/.playwright-ci/scripts/plan.mjs" "$RUNNER_TEMP/list.json"
+      - id: container
+        name: Container image
+        run: |
+          if [ "${{ inputs.mode }}" = container ]; then
+            echo 'json={"image":"mcr.microsoft.com/playwright:v${{ steps.setup.outputs.playwright-version }}-noble","options":"--user 1001"}' >>"$GITHUB_OUTPUT"
+          else
+            echo 'json=null' >>"$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: Shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }}
+    needs: plan
+    if: needs.plan.outputs.shards != '0'
+    runs-on: ubuntu-latest
+    container: ${{ fromJSON(needs.plan.outputs.container) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ inputs.only-changed && github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Check out playwright-ci at the called version
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .playwright-ci
+      - uses: ./.playwright-ci/setup
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          browsers: ${{ inputs.browsers }}
+          only-shell: ${{ inputs.only-shell }}
+          in-container: ${{ inputs.mode == 'container' }}
+      - name: Run tests
+        working-directory: ${{ inputs.working-directory }}
+        # A self-test expects this step to fail; the result job checks that it did.
+        continue-on-error: ${{ inputs.expect == 'fail' }}
+        run: >
+          npx --no-install playwright test
+          --shard=${{ matrix.shard }}/${{ needs.plan.outputs.shards }}
+          --reporter=list,blob
+          ${{ inputs.fail-on-flaky && '--fail-on-flaky-tests' || '' }}
+          ${{ inputs.args }} ${{ needs.plan.outputs.changed-flag }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ inputs.id }}-blob-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ inputs.working-directory }}/blob-report
+          retention-days: 1
+
+  report:
+    name: Report
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.outputs.shards != '0' }}
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.summary.outputs.passed }}
+      failed: ${{ steps.summary.outputs.failed }}
+      flaky: ${{ steps.summary.outputs.flaky }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out playwright-ci at the called version
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .playwright-ci
+      - uses: ./.playwright-ci/setup
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          browsers: none
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.id }}-blob-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/blobs
+          merge-multiple: true
+      - name: Merge shard reports
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/results.json
+        run: npx --no-install playwright merge-reports --reporter=html,json,github "$RUNNER_TEMP/blobs"
+      - id: summary
+        env:
+          TITLE: ${{ inputs.id }}
+        run: node .playwright-ci/scripts/summary.mjs "$RUNNER_TEMP/results.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.id }}-report-${{ github.run_attempt }}
+          path: ${{ inputs.working-directory }}/playwright-report
+          retention-days: ${{ inputs.report-retention-days }}
+
+  result:
+    name: Result
+    needs: [plan, test, report]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Decide
+        env:
+          EXPECT: ${{ inputs.expect }}
+          FAIL_ON_FLAKY: ${{ inputs.fail-on-flaky }}
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+          REPORT: ${{ needs.report.result }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
+          FAILED: ${{ needs.report.outputs.failed }}
+          FLAKY: ${{ needs.report.outputs.flaky }}
+          PASSED: ${{ needs.report.outputs.passed }}
+        run: |
+          echo "plan=$PLAN test=$TEST report=$REPORT shards=$SHARDS passed=${PASSED:-?} failed=${FAILED:-?} flaky=${FLAKY:-?}"
+          if [ "$PLAN" != success ]; then
+            echo "::error::Planning failed (bad config, args or Playwright install)."; exit 1
+          fi
+          if [ "$SHARDS" = 0 ]; then
+            if [ "$EXPECT" = pass ]; then echo "No tests selected; nothing to run."; exit 0; fi
+            echo "::error::Self-test selected no tests, so it proved nothing."; exit 1
+          fi
+          if [ "$REPORT" != success ]; then
+            echo "::error::The report job did not finish, so the result is unknown."; exit 1
+          fi
+          caught=no
+          if [ "${FAILED:-0}" -gt 0 ]; then caught=yes; fi
+          if [ "$FAIL_ON_FLAKY" = true ] && [ "${FLAKY:-0}" -gt 0 ]; then caught=yes; fi
+          if [ "$EXPECT" = fail ]; then
+            if [ "$caught" = yes ]; then echo "Self-test passed: the planted problem was caught."; exit 0; fi
+            echo "::error::Self-test failed: the planted problem was NOT caught."; exit 1
+          fi
+          if [ "$TEST" = success ] && [ "$caught" = no ]; then echo "All tests passed."; exit 0; fi
+          echo "::error::Tests failed (failed=${FAILED:-?}, flaky=${FLAKY:-?})."; exit 1
