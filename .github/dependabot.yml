@@ -36,3 +36,12 @@ updates:
     groups:
       example:
         update-types: [minor, patch]
+
+  # The pnpm example (proves lockfile detection); kept on the same Playwright as example/.
+  - package-ecosystem: npm
+    directory: /example-pnpm
+    schedule:
+      interval: weekly
+    groups:
+      example-pnpm:
+        update-types: [minor, patch]

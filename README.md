@@ -41,7 +41,8 @@ Other details:
   shell instead of the full browser. Turn it off for headed runs or `channel: 'chrome'`.
 - **Flaky tests fail the gate** (`fail-on-flaky: true`): a test that only passes on retry is reported
   and fails the run, instead of hiding behind retries.
-- **npm, pnpm or yarn**, detected from the lockfile. Monorepos: point `working-directory` at the package.
+- **npm, pnpm or yarn**, detected from the lockfile (npm and pnpm are proven in CI; yarn isn't tested
+  yet). Monorepos: point `working-directory` at the package.
 - **Two runner modes.** `native` (default) runs on the GitHub runner with the browser cache.
   `container` runs each shard in the official `mcr.microsoft.com/playwright` image matching your
   installed Playwright version, so browsers and system packages are already there.
@@ -143,6 +144,9 @@ assertion details, so the summary is the place to read why a test failed.
 
 ## Proof
 
+The full test plan, with what each job proves and what isn't covered, is in
+[docs/TEST-PLAN.md](docs/TEST-PLAN.md).
+
 [`ci.yml`](.github/workflows/ci.yml) runs this pipeline on every push against [`example/`](example/), a
 small app with 24 tests:
 
@@ -192,6 +196,7 @@ Container mode was slower than a warm native cache here, so `native` stays the d
 
 ## Limits
 
+- Jobs run on `ubuntu-latest`; `runs-on` isn't an input yet.
 - `container` mode is Linux only, and runs as user 1001 as the Playwright image recommends.
 - The headless shell can't run headed tests or branded channels; set `only-shell: false` for those.
 - `job.workflow_sha` isn't available on GitHub Enterprise Server, so this workflow is for github.com.

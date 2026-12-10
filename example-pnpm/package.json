@@ -1,0 +1,10 @@
+{
+  "name": "playwright-ci-example-pnpm",
+  "private": true,
+  "description": "The example suite installed with pnpm, to prove lockfile detection.",
+  "type": "module",
+  "packageManager": "pnpm@12.14.0",
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

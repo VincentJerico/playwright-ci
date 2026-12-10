@@ -3,3 +3,6 @@ example/test-results/
 example/blob-report/
 package-lock.json
 example/package-lock.json
+example-pnpm/pnpm-lock.yaml
+example-pnpm/playwright-report/
+example-pnpm/test-results/
