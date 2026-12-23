@@ -1,7 +1,14 @@
-# playwright-ci
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg" />
+  <img alt="playwright-ci: A reusable GitHub Actions pipeline for Playwright, with a gate that proves it can fail" src=".github/assets/banner-light.svg" width="100%" />
+</picture>
+</h1>
 
 [![CI](https://github.com/VincentJerico/playwright-ci/actions/workflows/ci.yml/badge.svg)](https://github.com/VincentJerico/playwright-ci/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+
+<sub>QA portfolio: [01 journey](https://github.com/VincentJerico/qa-engineering-journey) · [02 framework](https://github.com/VincentJerico/playwright-framework-template) · [03 api](https://github.com/VincentJerico/api-testing-framework) · [04 taskflow](https://github.com/VincentJerico/taskflow-under-test) · [05 accessibility](https://github.com/VincentJerico/accessibility-testing) · [06 security](https://github.com/VincentJerico/security-testing) · [07 performance](https://github.com/VincentJerico/performance-testing) · **playwright-ci** · [live site](https://vincentjerico.vercel.app) · [profile](https://github.com/VincentJerico)</sub>
 
 A reusable GitHub Actions pipeline for Playwright, built for Chromium first. One `uses:` line gives a
 repo cached browsers, automatic sharding, one merged HTML report, a job summary, and a single
@@ -12,6 +19,14 @@ jobs:
   e2e:
     uses: VincentJerico/playwright-ci/.github/workflows/playwright.yml@v1
 ```
+
+It runs the Playwright suites in four of my other repos:
+[taskflow-under-test](https://github.com/VincentJerico/taskflow-under-test),
+[playwright-framework-template](https://github.com/VincentJerico/playwright-framework-template),
+[qa-engineering-journey](https://github.com/VincentJerico/qa-engineering-journey) and
+[accessibility-testing](https://github.com/VincentJerico/accessibility-testing).
+[security-testing](https://github.com/VincentJerico/security-testing) uses only its cached browser
+setup, `VincentJerico/playwright-ci/setup@v1`.
 
 ## Why
 
@@ -141,7 +156,7 @@ be overwritten.
 `compact-output: true` runs the tests through [RTK](https://github.com/rtk-ai/rtk) (Rust Token Killer),
 so the step log an agent reads is a few lines instead of the full list reporter output. The installer
 checks the release's SHA-256 against a value pinned in this repo. Nothing is lost: the full log is
-uploaded as `<id>-log-<attempt>-<shard>`, the HTML report is unchanged, and the job summary now lists
+uploaded as `<id>-log-<attempt>-<shard>`, the HTML report is unchanged, and the job summary lists
 each failed test with the first line of its error. RTK keeps only the end of the output, which drops
 assertion details, so the summary is the place to read why a test failed.
 
@@ -177,19 +192,24 @@ The full test plan, with what each job proves and what isn't covered, is in
 [`ci.yml`](.github/workflows/ci.yml) runs this pipeline on every push against [`example/`](example/), a
 small app with 24 tests:
 
-| Job                                | Proves                                                                     |
-| ---------------------------------- | -------------------------------------------------------------------------- |
-| Example (native)                   | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report |
-| Example (container)                | The same suite in the official Playwright image                            |
-| Self-test: a failing test          | A planted wrong assertion fails the gate                                   |
-| Self-test: a flaky test            | A test that fails once then passes fails the gate                          |
-| Self-test: flaky allowed           | The same test passes when `fail-on-flaky` is off                           |
-| Env and secrets reach the tests    | `env` and `secret-env` (mapping `GITHUB_TOKEN`) arrive in the test process |
-| Example (compact output via RTK)   | The suite passes through RTK with sharding                                 |
-| Self-test: compact output          | A planted failure still fails the gate through RTK                         |
-| Test plan enforced, compact output | The example's plan traces: 2 rows covered, 0 missing, 0 unplanned          |
-| Self-test: a broken test plan      | A missing file and an unused tag fail the gate                             |
-| Lint + unit tests                  | Prettier, actionlint, and unit tests for the planner and summary scripts   |
+| Job                                           | Proves                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------- |
+| Example (native)                              | Auto-sharding (24 tests at 10 per shard: 3 shards), caching, merged report   |
+| Example (container)                           | The same suite in the official Playwright image                              |
+| Example (single shard, fast path)             | `shards: 1` skips the plan and report jobs                                   |
+| Example (pnpm, `node-version-file`)           | pnpm is detected from the lockfile, and the Node version is read from a file |
+| Example (`only-changed`)                      | The changed-files mode plans without errors                                  |
+| Outputs are correct                           | `tests`, `shards`, `passed`, `failed` and `flaky` match the known counts     |
+| Self-test: a failing test                     | A planted wrong assertion fails the gate                                     |
+| Self-test: a failure in one of several shards | The failure survives the merge and fails the gate                            |
+| Self-test: a flaky test                       | A test that fails once then passes fails the gate                            |
+| Self-test: flaky allowed                      | The same test passes when `fail-on-flaky` is off                             |
+| Env and secrets reach the tests               | `env` and `secret-env` (mapping `GITHUB_TOKEN`) arrive in the test process   |
+| Example (compact output via RTK)              | The suite passes through RTK with sharding                                   |
+| Self-test: compact output                     | A planted failure still fails the gate through RTK                           |
+| Test plan enforced, compact output            | The example's plan traces: 2 rows covered, 0 missing, 0 unplanned            |
+| Self-test: a broken test plan                 | A missing file and an unused tag fail the gate                               |
+| Lint + unit tests                             | Prettier, actionlint, and unit tests for the planner and summary scripts     |
 
 ## Measured
 
@@ -208,6 +228,16 @@ E2E wall time, from the first E2E job starting to the required check finishing:
 In the "before" runs, `playwright install --with-deps chromium` alone took 20–66 s and the tests 4–5 s.
 v1.0.0 made this small suite slower, because its plan and report jobs ran in series around the test
 job. That's why v1.1.0 has the fast path: with `shards: 1`, it is one cached job.
+
+**playwright-framework-template, a 107-test suite run on four browsers**
+([playwright-framework-template#21](https://github.com/VincentJerico/playwright-framework-template/pull/21)).
+Wall time from the first smoke job starting to the required check finishing:
+
+| Setup                                           |                         Wall time |
+| ----------------------------------------------- | --------------------------------: |
+| Before: its own pipeline, 4 projects × 2 shards | 282–311 s, median 296 s (10 runs) |
+| After, cold cache                               |                     186 s (1 run) |
+| After, warm cache                               |                     158 s (1 run) |
 
 **This repo's example, 24 tests in 3 shards** (CI runs on PR #1):
 
